@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Staff</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<style>
+body{font-family:system-ui,sans-serif;background:#f7f5f2;margin:0;padding:16px;color:#222}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}.bar h1{font-size:20px;margin:0 auto 0 0}
+button,select,input{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #ccc;background:#fff}
+.card{background:#fff;border:1px solid #ddd;border-radius:12px;padding:14px;margin:10px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.card.new{border:2px solid #ef4444;background:#fff5f5}.info{flex:1;min-width:200px}.small{color:#666;font-size:14px}
+.ack{background:#f59e0b;border:0}.done{background:#16a34a;color:#fff;border:0}.dark{background:#222;color:#fff}
+#login{max-width:320px;margin:60px auto}#login input{display:block;width:100%;box-sizing:border-box;margin:8px 0}
+</style></head><body>
+<div id="login"><h2>Staff login</h2><input id="em" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Password">
+<p id="err" style="color:#b91c1c"></p><button class="dark" id="go" style="width:100%">Sign in</button></div>
+<div id="main" hidden>
+ <div class="bar"><h1 id="title">Live requests</h1>
+  <select id="filter"><option value="active">Active</option><option value="new">New</option><option value="acknowledged">Acknowledged</option><option value="completed">Completed</option><option value="all">All today</option></select>
+  <select id="tbl"><option value="">All tables</option></select>
+  <button id="snd">Sound: on</button><button class="dark" id="test">Enable sound</button><button id="out">Sign out</button></div>
+ <div id="list"></div>
+</div>
+<script>
+// ===== EDIT THESE TWO LINES =====
+const URL_ = "https://eenwyupqmogcuyvqrhtv.supabase.co";
+const KEY = "PASTE_YOUR_PUBLISHABLE_KEY_HERE";
+// ================================
+const db = supabase.createClient(URL_, KEY);
+const $ = id => document.getElementById(id);
+let reqs = [], soundOn = true, ctx = null, seen = new Set(), channel = null;
+
+function beep() {
+  if (!soundOn || !ctx || ctx.state !== "running") return;
+  [880, 1175].forEach((f, i) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+    const t = ctx.currentTime + i * .2; g.gain.setValueAtTime(.3, t); g.gain.exponentialRampToValueAtTime(.001, t + .18); o.start(t); o.stop(t + .2); });
+}
+$("test").onclick = async () => { ctx ??= new AudioContext(); await ctx.resume(); $("test").textContent = "Test sound"; const s = soundOn; soundOn = true; beep(); soundOn = s; };
+$("snd").onclick = () => { soundOn = !soundOn; $("snd").textContent = "Sound: " + (soundOn ? "on" : "off"); };
+
+$("go").onclick = async () => {
+  const { error } = await db.auth.signInWithPassword({ email: $("em").value, password: $("pw").value });
+  if (error) $("err").textContent = error.message; else start();
+};
+$("out").onclick = async () => { await db.auth.signOut(); location.reload(); };
+
+async function load() {
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const { data, error } = await db.from("service_requests")
+    .select("id,status,message,created_at,restaurant_tables(label),service_types(label)").gte("created_at", d0.toISOString()).order("created_at");
+  if (error) { $("list").textContent = "Could not load requests: " + error.message; return; }
+  reqs = data; reqs.forEach(r => seen.add(r.id));
+  const labels = [...new Set(reqs.map(r => r.restaurant_tables.label))], cur = $("tbl").value;
+  $("tbl").replaceChildren(new Option("All tables", ""), ...labels.map(l => new Option(l, l))); $("tbl").value = labels.includes(cur) ? cur : "";
+  draw();
+}
+
+function draw() {
+  const f = $("filter").value, t = $("tbl").value;
+  const open = reqs.filter(r => r.status !== "completed").length;
+  $("title").textContent = `Live requests · ${open} active · ${reqs.length - open} done today`;
+  const rows = reqs.filter(r => (f === "active" ? r.status !== "completed" : f === "all" || r.status === f) && (!t || r.restaurant_tables.label === t));
+  $("list").replaceChildren(...(rows.length ? rows.map(card) : [Object.assign(document.createElement("p"), { textContent: "No requests." })]));
+}
+
+function card(r) {
+  const c = document.createElement("div"); c.className = "card" + (r.status === "new" ? " new" : "");
+  const info = document.createElement("div"); info.className = "info";
+  const b = document.createElement("b"); b.textContent = `${r.restaurant_tables.label} · ${r.service_types.label}`; info.append(b);
+  if (r.message) { const m = document.createElement("div"); m.textContent = "“" + r.message + "”"; info.append(m); }
+  const s = document.createElement("div"); s.className = "small";
+  s.textContent = `${new Date(r.created_at).toLocaleTimeString()} · waiting ${Math.max(0, Math.floor((Date.now() - new Date(r.created_at)) / 60000))} min · ${r.status}`; info.append(s);
+  c.append(info);
+  if (r.status === "new") c.append(btn("Acknowledge", "ack", () => setStatus(r.id, "acknowledged")));
+  if (r.status !== "completed") c.append(btn("Complete", "done", () => setStatus(r.id, "completed")));
+  return c;
+}
+function btn(text, cls, fn) { const b = document.createElement("button"); b.textContent = text; b.className = cls; b.onclick = fn; return b; }
+
+async function setStatus(id, status) {
+  const col = status === "acknowledged" ? "acknowledged_at" : "completed_at";
+  const { error } = await db.from("service_requests").update({ status, [col]: new Date().toISOString() }).eq("id", id);
+  if (error) alert("Update failed: " + error.message); else load();
+}
+
+async function start() {
+  $("login").hidden = true; $("main").hidden = false;
+  await load();
+  channel = db.channel("reqs").on("postgres_changes", { event: "*", schema: "public", table: "service_requests" }, p => {
+    if (p.eventType === "INSERT" && !seen.has(p.new.id)) { seen.add(p.new.id); beep(); }
+    load();
+  }).subscribe();
+  setInterval(draw, 15000);
+}
+$("filter").onchange = $("tbl").onchange = draw;
+db.auth.getSession().then(({ data }) => { if (data.session) start(); });
+</script></body></html>

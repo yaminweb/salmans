@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+body{font-family:system-ui,sans-serif;background:#f7f5f2;margin:0;padding:16px;color:#222;max-width:820px;margin:auto}
+section{background:#fff;border:1px solid #ddd;border-radius:12px;padding:16px;margin:14px 0}h2{margin:0 0 10px;font-size:18px}
+input,select,button{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid #ccc;background:#fff;margin:3px 0}
+button.p{background:#222;color:#fff;border:0}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 0;border-top:1px solid #eee}
+.row .g{flex:1;min-width:160px;word-break:break-all}.s{color:#666;font-size:13px}#err{color:#b91c1c}
+</style></head><body>
+<h1>Restaurant admin</h1><p id="err"></p>
+<section id="auth"><h2>Sign in</h2><input id="em" type="email" placeholder="Email"> <input id="pw" type="password" placeholder="Password (6+ characters)">
+<br><button class="p" id="in">Sign in</button> <button id="up">Create account</button></section>
+<div id="app" hidden></div>
+<script>
+// ===== EDIT THESE TWO LINES =====
+const URL_ = "https://eenwyupqmogcuyvqrhtv.supabase.co";
+const KEY = "PASTE_YOUR_PUBLISHABLE_KEY_HERE";
+// ================================
+const db = supabase.createClient(URL_, KEY), $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const slugify = s => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+let R = null, tables = [], types = [], members = [], uid = null;
+const fail = e => { $("err").textContent = e ? e.message : ""; return !!e; };
+
+$("in").onclick = async () => { if (!fail((await db.auth.signInWithPassword({ email: $("em").value, password: $("pw").value })).error)) boot(); };
+$("up").onclick = async () => {
+  const { data, error } = await db.auth.signUp({ email: $("em").value, password: $("pw").value });
+  if (fail(error)) return;
+  if (data.session) boot(); else $("err").textContent = "Account created. Check your email to confirm it, then sign in.";
+};
+async function boot() {
+  const { data: { session } } = await db.auth.getSession(); if (!session) return;
+  uid = session.user.id; $("auth").hidden = true; $("app").hidden = false;
+  const { data, error } = await db.from("restaurant_memberships").select("role,restaurants(*)").eq("user_id", uid);
+  if (fail(error)) return;
+  if (!data.length) return newRestaurant();
+  const m = data.find(x => x.role === "admin");
+  if (!m) { $("app").innerHTML = "<section>You are signed in as staff. Use staff.html. Admins only here.</section>"; return; }
+  R = m.restaurants; await loadAll();
+}
+function newRestaurant() {
+  $("app").innerHTML = `<section><h2>Create your restaurant</h2><input id="nn" placeholder="Restaurant name"><br><button class="p" id="mk">Create</button></section>`;
+  $("mk").onclick = async () => { const n = $("nn").value.trim(); if (!n) return;
+    if (!fail((await db.rpc("create_restaurant", { p_name: n, p_slug: slugify(n) })).error)) boot(); };
+}
+async function loadAll() {
+  const [t, s, m] = await Promise.all([
+    db.from("restaurant_tables").select("*").eq("restaurant_id", R.id).order("created_at"),
+    db.from("service_types").select("*").eq("restaurant_id", R.id).order("label"),
+    db.rpc("list_members", { p_restaurant: R.id })]);
+  fail(t.error || s.error || m.error); tables = t.data || []; types = s.data || []; members = m.data || [];
+  await draw();
+}
+const base = () => localStorage.getItem("base") || new URL("customer.html", location.href).href;
+const tUrl = t => `${base()}?r=${R.slug}&t=${t.slug}`;
+const qrImg = u => { const d = document.createElement("div"); new QRCode(d, { text: u, width: 256, height: 256 }); return d.querySelector("canvas").toDataURL(); };
+function printLabels(list) {
+  const w = window.open(""); w.document.write("<body style='font-family:sans-serif;display:flex;flex-wrap:wrap;gap:20px'>" +
+    list.map(t => `<div style="text-align:center;width:260px;page-break-inside:avoid"><h2>${esc(R.name)}</h2><img src="${qrImg(tUrl(t))}"><h3>${esc(t.label)}</h3></div>`).join("") + "</body>");
+  w.document.close(); setTimeout(() => w.print(), 400);
+}
+async function draw() {
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const { data: rq } = await db.from("service_requests").select("status,message,created_at,acknowledged_at,restaurant_tables(label),service_types(label)").eq("restaurant_id", R.id).order("created_at", { ascending: false }).limit(300);
+  const today = (rq || []).filter(r => new Date(r.created_at) >= d0), cnt = (a, f) => a.reduce((o, r) => (o[f(r)] = (o[f(r)] || 0) + 1, o), {});
+  const resp = today.filter(r => r.acknowledged_at).map(r => new Date(r.acknowledged_at) - new Date(r.created_at));
+  const avg = resp.length ? (resp.reduce((a, b) => a + b, 0) / resp.length / 60000).toFixed(1) + " min" : "n/a";
+  const list = o => Object.entries(o).map(([k, v]) => `${esc(k)}: ${v}`).join(" · ") || "none";
+  $("app").innerHTML = `
+  <section><h2>Restaurant settings</h2>
+   <input id="rn" value="${esc(R.name)}" placeholder="Name"> <input id="rl" value="${esc(R.logo_url)}" placeholder="Logo image address (https://...)"><br>
+   Brand colour <input id="rc" type="color" value="${esc(R.brand_color || "#1f2937")}"> <input id="rw" size="40" value="${esc(R.welcome_message)}" placeholder="Welcome message"><br>
+   <button class="p" id="sv">Save settings</button><p class="s">Restaurant code in links: <b>${esc(R.slug)}</b></p></section>
+  <section><h2>Tables and NFC links</h2>
+   <p class="s">Address where customer.html is hosted: <input id="bs" size="45" value="${esc(base())}"> <button id="bsv">Save</button></p>
+   <input id="tn" placeholder="Table name, e.g. Table 12"> <button class="p" id="ta">Add table</button> <button id="pa">Print all QR labels</button>
+   ${tables.map(t => `<div class="row"><b>${esc(t.label)}</b><span class="g s">${esc(tUrl(t))}</span>
+    <button onclick="navigator.clipboard.writeText(tUrl(tables.find(x=>x.id=='${t.id}'))).then(()=>alert('Copied'))">Copy link</button>
+    <button onclick="printLabels([tables.find(x=>x.id=='${t.id}')])">QR / Print</button>
+    <button onclick="delTable('${t.id}')">Delete</button></div>`).join("") || "<p class='s'>No tables yet.</p>"}</section>
+  <section><h2>Request types</h2>${types.map(s => `<div class="row"><label><input type="checkbox" ${s.enabled ? "checked" : ""} onchange="togType('${s.id}',this.checked)"> ${esc(s.label)}</label></div>`).join("")}</section>
+  <section><h2>Staff</h2><p class="s">Staff must first create an account on this page (Create account).</p>
+   <input id="se" type="email" placeholder="Staff email"> <select id="sr"><option value="staff">Staff</option><option value="admin">Admin</option></select> <button class="p" id="sa">Add</button>
+   ${members.map(m => `<div class="row"><span class="g">${esc(m.email)} (${esc(m.role)})</span>${m.user_id === uid ? "" : `<button onclick="delMember('${m.user_id}')">Remove</button>`}</div>`).join("")}</section>
+  <section><h2>Today</h2><p>Requests: <b>${today.length}</b> · Completed: <b>${today.filter(r => r.status === "completed").length}</b> · Average response: <b>${avg}</b></p>
+   <p class="s">By type: ${list(cnt(today, r => r.service_types.label))}</p><p class="s">By table: ${list(cnt(today, r => r.restaurant_tables.label))}</p></section>
+  <section><h2>Recent history</h2>${(rq || []).slice(0, 50).map(r => `<div class="row s"><span class="g">${new Date(r.created_at).toLocaleString()} · ${esc(r.restaurant_tables.label)} · ${esc(r.service_types.label)} ${r.message ? "· “" + esc(r.message) + "”" : ""}</span>${esc(r.status)}</div>`).join("") || "<p class='s'>No requests yet.</p>"}</section>
+  <button id="so">Sign out</button>`;
+  $("sv").onclick = async () => { if (!fail((await db.from("restaurants").update({ name: $("rn").value, logo_url: $("rl").value || null, brand_color: $("rc").value, welcome_message: $("rw").value }).eq("id", R.id)).error)) { alert("Saved"); boot(); } };
+  $("bsv").onclick = () => { localStorage.setItem("base", $("bs").value.trim()); draw(); };
+  $("ta").onclick = async () => { const l = $("tn").value.trim(); if (!l) return;
+    if (!fail((await db.from("restaurant_tables").insert({ restaurant_id: R.id, label: l, slug: slugify(l) })).error)) loadAll(); };
+  $("pa").onclick = () => tables.length && printLabels(tables);
+  $("sa").onclick = async () => { if (!fail((await db.rpc("add_member", { p_restaurant: R.id, p_email: $("se").value, p_role: $("sr").value })).error)) loadAll(); };
+  $("so").onclick = async () => { await db.auth.signOut(); location.reload(); };
+}
+async function delTable(id) { if (confirm("Delete this table and its requests?") && !fail((await db.from("restaurant_tables").delete().eq("id", id)).error)) loadAll(); }
+async function togType(id, on) { fail((await db.from("service_types").update({ enabled: on }).eq("id", id)).error); }
+async function delMember(id) { if (confirm("Remove this person?") && !fail((await db.from("restaurant_memberships").delete().eq("user_id", id).eq("restaurant_id", R.id)).error)) loadAll(); }
+boot();
+</script></body></html>

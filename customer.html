@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Call service</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<style>
+body{font-family:system-ui,sans-serif;background:#f7f5f2;margin:0;padding:24px;max-width:440px;margin:auto;text-align:center;color:#222}
+button{display:block;width:100%;margin:10px 0;padding:20px;font-size:18px;border:0;border-radius:16px;color:#fff;background:var(--c,#1f2937)}
+button:disabled{opacity:.5}textarea{width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #ccc;font:inherit}
+.msg{padding:14px;border-radius:12px;margin:12px 0}.ok{background:#e6f4ea;color:#14532d}.bad{background:#fde8e8;color:#7f1d1d}
+img{max-height:64px}
+</style></head><body>
+<div id="app">Loading…</div>
+<script>
+// ===== EDIT THESE TWO LINES =====
+const URL_ = "https://eenwyupqmogcuyvqrhtv.supabase.co";
+const KEY = "PASTE_YOUR_PUBLISHABLE_KEY_HERE";
+// ================================
+const db = supabase.createClient(URL_, KEY);
+const q = new URLSearchParams(location.search), slug = q.get("r"), table = q.get("t");
+const app = document.getElementById("app");
+let busy = false, banner = null;
+
+function el(tag, props = {}, ...kids) { const e = document.createElement(tag); Object.assign(e, props); kids.forEach(k => e.append(k)); return e; }
+
+async function init() {
+  if (!slug || !table) return app.textContent = "This link is not valid.";
+  const { data, error } = await db.rpc("get_call_page", { p_restaurant: slug, p_table: table });
+  if (error || !data) return app.textContent = "This table link is not valid.";
+  render(data);
+}
+
+function render(d) {
+  const r = d.restaurant; document.title = r.name; document.body.style.setProperty("--c", r.brand_color || "#1f2937");
+  app.replaceChildren();
+  if (r.logo_url) app.append(el("img", { src: r.logo_url, alt: "" }));
+  app.append(el("h1", { textContent: r.name }), el("p", { textContent: d.table }), el("p", { textContent: r.welcome_message || "" }));
+  if (banner) app.append(el("div", { className: "msg " + banner.cls, textContent: banner.text }));
+  const ta = el("textarea", { maxLength: 200, placeholder: "How can we help?", hidden: true });
+  const send = el("button", { textContent: "Send", hidden: true, style: "background:#222" });
+  send.onclick = () => submit("other", ta.value.trim(), d);
+  d.services.forEach(s => {
+    const b = el("button", { textContent: s.label, disabled: busy });
+    b.onclick = () => s.code === "other" ? (ta.hidden = send.hidden = false) : submit(s.code, null, d);
+    app.append(b);
+  });
+  app.append(ta, send);
+}
+
+async function submit(code, message, d) {
+  if (busy || (code === "other" && !message)) return;
+  busy = true; render(d);
+  const { error } = await db.rpc("create_service_request", { p_restaurant: slug, p_table: table, p_code: code, p_message: message });
+  busy = false;
+  banner = error
+    ? { cls: "bad", text: error.message.includes("duplicate") ? "A request is already on its way. Please wait a moment." : "Could not send your request. Please try again." }
+    : { cls: "ok", text: "Your request has been sent. Our team will be with you shortly." };
+  render(d);
+}
+init();
+</script></body></html>
